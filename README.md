@@ -19,6 +19,11 @@ Two stacks, linked by an export (`<prefix>-data-TopicArn`):
 ## Validate before deploy
     cfn-lint templates/*.yaml
 
+## CI/CD (Practice 7)
+Every push to `main` runs `.github/workflows/deploy.yml`: lint + unit tests, then (job `deploy`, environment `production`) GitHub Actions assumes the AWS role `gha-deploy-sis3` through OIDC (no access keys), builds the image tagged with the commit SHA, pushes it to ECR and updates the `sis3-app` stack through its CloudFormation template (new task definition revision, rolling update with circuit breaker).
+- One-time AWS setup: `iam/setup-oidc.sh` (OIDC provider + role). Trust policy: `iam/trust-policy.json`; permissions: `iam/permissions-policy.json`.
+- Prerequisite: the stacks exist (`./deploy.sh` once).
+
 ## Notes
 - No secrets in templates; environment differences are parameters (`ImageTag`, `DesiredCount`, `LogRetentionDays`, VPC/subnets).
 - Tags are immutable: to ship a new image use a new tag, e.g. `IMAGE_TAG=v2 ./deploy.sh`.
