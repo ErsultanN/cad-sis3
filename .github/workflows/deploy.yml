@@ -1,0 +1,92 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  id-token: write      # required for OIDC
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  ROLE_ARN: arn:aws:iam::023175885282:role/gha-deploy-sis3
+  APP_STACK: sis3-app
+  DATA_STACK: sis3-data
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint the templates
+        run: pip install cfn-lint && cfn-lint templates/*.yaml
+      - name: Unit tests for the Lambda consumer
+        run: python3 -m unittest discover -s tests -v
+
+  deploy:
+    needs: test                 # a failing test never touches the AWS account
+    runs-on: ubuntu-latest
+    environment: production     # the OIDC subject becomes ...:environment:production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show the OIDC subject (diagnostic, claims only)
+        continue-on-error: true
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          python3 - "$TOKEN" <<'PY'
+          import sys, json, base64
+          p = sys.argv[1].split(".")[1]; p += "=" * (-len(p) % 4)
+          c = json.loads(base64.urlsafe_b64decode(p))
+          print("sub =", c["sub"]); print("aud =", c["aud"])
+          PY
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Who am I
+        run: aws sts get-caller-identity --query Arn --output text
+
+      - name: Read stack outputs
+        run: |
+          out(){ aws cloudformation describe-stacks --stack-name $APP_STACK --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          echo "REPO=$(out RepoUri)"       >> "$GITHUB_ENV"
+          echo "CLUSTER=$(out ClusterName)" >> "$GITHUB_ENV"
+          echo "SERVICE=$(out ServiceName)" >> "$GITHUB_ENV"
+          echo "URL=$(out AlbUrl)"          >> "$GITHUB_ENV"
+
+      - name: Build and push the image tagged with the commit SHA
+        run: |
+          aws ecr get-login-password | docker login -u AWS --password-stdin "${REPO%%/*}"
+          if aws ecr describe-images --repository-name "${REPO#*/}" --image-ids imageTag=$GITHUB_SHA >/dev/null 2>&1; then
+            echo "tag $GITHUB_SHA already exists (immutable) - skip push"
+          else
+            docker build --build-arg GIT_SHA=$GITHUB_SHA -t "$REPO:$GITHUB_SHA" app/
+            docker push "$REPO:$GITHUB_SHA"
+          fi
+
+      - name: Deploy the stack through its CloudFormation template
+        run: |
+          VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+          SUBS=$(aws ec2 describe-subnets --filters Name=vpc-id,Values=$VPC Name=default-for-az,Values=true \
+            --query 'sort_by(Subnets,&AvailabilityZone)[0:2].SubnetId' --output text | tr '\t' ',')
+          aws cloudformation deploy --stack-name $APP_STACK --template-file templates/app.yaml \
+            --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
+            --parameter-overrides DataStackName=$DATA_STACK VpcId=$VPC SubnetIds=$SUBS ImageTag=$GITHUB_SHA DesiredCount=2
+
+      - name: Wait for the rolling update and smoke test
+        run: |
+          aws ecs wait services-stable --cluster $CLUSTER --services $SERVICE
+          TD=$(aws ecs describe-services --cluster $CLUSTER --services $SERVICE --query 'services[0].taskDefinition' --output text)
+          echo "task definition: $TD"
+          aws ecs describe-task-definition --task-definition $TD --query 'taskDefinition.[revision,containerDefinitions[0].image]' --output text
+          for i in $(seq 1 12); do
+            curl -fsS "$URL" | tee /tmp/page.html | grep -q "$GITHUB_SHA" && { cat /tmp/page.html; echo "smoke test OK"; exit 0; }
+            sleep 10
+          done
+          echo "smoke test failed"; cat /tmp/page.html; exit 1
