@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: SIS 3 data stack - SNS -> SQS (+DLQ) -> Lambda idempotent consumer -> DynamoDB
+
+Parameters:
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30]
+    Description: CloudWatch Logs retention for the consumer
+
+Resources:
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  OrderDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600   # 14 days
+      SqsManagedSseEnabled: true
+
+  OrderQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 60             # >= 6 x function timeout (5 s) + batching window (5 s)
+      MessageRetentionPeriod: 345600    # 4 days
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDlq.Arn
+        maxReceiveCount: 5
+
+  OrderTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: order-created
+
+  QueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref OrderQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: sns.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt OrderQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref OrderTopic
+
+  Subscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: QueuePolicy
+    Properties:
+      TopicArn: !Ref OrderTopic
+      Protocol: sqs
+      Endpoint: !GetAtt OrderQueue.Arn
+      RawMessageDelivery: true
+
+  ConsumerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-consumer
+      RetentionInDays: !Ref LogRetentionDays
+
+  ConsumerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ConsumerLogGroup.Arn}:*"
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt OrderQueue.Arn
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt OrdersTable.Arn
+
+  ConsumerFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 5
+      Role: !GetAtt ConsumerRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ConsumerLogGroup
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref OrdersTable
+      Code:
+        ZipFile: |
+          import json, os
+          import boto3
+          from botocore.exceptions import ClientError
+
+          ddb = boto3.client("dynamodb")          # created once per execution environment
+          TABLE = os.environ["TABLE_NAME"]
+
+          def handler(event, context):
+              failures = []
+              for rec in event["Records"]:
+                  order_id = None
+                  try:
+                      body = json.loads(rec["body"])
+                      order_id = str(body["orderId"])
+                      if body.get("poison"):
+                          raise ValueError("poison message")
+                      ddb.put_item(
+                          TableName=TABLE,
+                          Item={"orderId": {"S": order_id}, "payload": {"S": rec["body"]}},
+                          ConditionExpression="attribute_not_exists(orderId)",
+                      )
+                      print(json.dumps({"result": "saved", "orderId": order_id}))
+                  except ClientError as e:
+                      if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                          # idempotency: same orderId already stored -> success, no second write
+                          print(json.dumps({"result": "duplicate", "orderId": order_id}))
+                      else:
+                          print(json.dumps({"result": "FAILED", "orderId": order_id, "error": e.response["Error"]["Code"]}))
+                          failures.append({"itemIdentifier": rec["messageId"]})
+                  except Exception as e:
+                      print(json.dumps({"result": "FAILED", "orderId": order_id, "error": str(e)}))
+                      failures.append({"itemIdentifier": rec["messageId"]})
+              return {"batchItemFailures": failures}
+
+  QueueMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName: !Ref ConsumerFn
+      EventSourceArn: !GetAtt OrderQueue.Arn
+      BatchSize: 10
+      MaximumBatchingWindowInSeconds: 5
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig:
+        MaximumConcurrency: 2
+
+Outputs:
+  TopicArn:
+    Value: !Ref OrderTopic
+    Export: {Name: !Sub "${AWS::StackName}-TopicArn"}
+  QueueUrl:
+    Value: !Ref OrderQueue
+  DlqUrl:
+    Value: !Ref OrderDlq
+  TableName:
+    Value: !Ref OrdersTable
