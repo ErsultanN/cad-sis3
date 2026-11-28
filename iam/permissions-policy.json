@@ -5,9 +5,14 @@
       "Sid": "DeployAppStack",
       "Effect": "Allow",
       "Action": [
-        "cloudformation:CreateChangeSet", "cloudformation:DescribeChangeSet", "cloudformation:ExecuteChangeSet",
-        "cloudformation:DeleteChangeSet", "cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents",
-        "cloudformation:GetTemplate", "cloudformation:GetTemplateSummary"
+        "cloudformation:CreateChangeSet",
+        "cloudformation:DescribeChangeSet",
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:DeleteChangeSet",
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents",
+        "cloudformation:GetTemplate",
+        "cloudformation:GetTemplateSummary"
       ],
       "Resource": "arn:aws:cloudformation:us-east-1:023175885282:stack/sis3-app/*"
     },
@@ -21,8 +26,14 @@
       "Sid": "EcrPushOneRepoFamily",
       "Effect": "Allow",
       "Action": [
-        "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
-        "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:DescribeImages", "ecr:DescribeRepositories"
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:BatchGetImage",
+        "ecr:DescribeImages",
+        "ecr:DescribeRepositories"
       ],
       "Resource": "arn:aws:ecr:us-east-1:023175885282:repository/sis3-app-repo-*"
     },
@@ -30,15 +41,24 @@
       "Sid": "EcsTaskDefinitions",
       "Effect": "Allow",
       "Action": [
-        "ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition", "ecs:DeleteTaskDefinitions",
-        "ecs:DescribeTaskDefinition", "ecs:ListTaskDefinitions"
+        "ecs:RegisterTaskDefinition",
+        "ecs:DeregisterTaskDefinition",
+        "ecs:DeleteTaskDefinitions",
+        "ecs:DescribeTaskDefinition",
+        "ecs:ListTaskDefinitions",
+        "ecs:TagResource"
       ],
       "Resource": "*"
     },
     {
       "Sid": "EcsService",
       "Effect": "Allow",
-      "Action": ["ecs:UpdateService", "ecs:DescribeServices", "ecs:DescribeClusters", "ecs:TagResource"],
+      "Action": [
+        "ecs:UpdateService",
+        "ecs:DescribeServices",
+        "ecs:DescribeClusters",
+        "ecs:TagResource"
+      ],
       "Resource": [
         "arn:aws:ecs:us-east-1:023175885282:service/sis3-app-Cluster-*/*",
         "arn:aws:ecs:us-east-1:023175885282:cluster/sis3-app-Cluster-*"
@@ -52,18 +72,35 @@
         "arn:aws:iam::023175885282:role/sis3-app-ExecutionRole-*",
         "arn:aws:iam::023175885282:role/sis3-app-TaskRole-*"
       ],
-      "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
     },
     {
       "Sid": "ReadOnlyLookups",
       "Effect": "Allow",
       "Action": [
-        "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
-        "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTargetGroups",
-        "elasticloadbalancing:DescribeListeners", "elasticloadbalancing:DescribeTargetHealth",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeTargetHealth",
         "logs:DescribeLogGroups"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "ReadTaskRoles",
+      "Effect": "Allow",
+      "Action": "iam:GetRole",
+      "Resource": [
+        "arn:aws:iam::023175885282:role/sis3-app-ExecutionRole-*",
+        "arn:aws:iam::023175885282:role/sis3-app-TaskRole-*"
+      ]
     }
   ]
 }
