@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: SIS 3 observability stack - alarms (SNS e-mail), dashboard, saved Logs Insights queries
+
+Parameters:
+  AlarmEmail:
+    Type: String
+    Description: E-mail for alarm notifications (the subscription must be confirmed by clicking the link)
+  ConsumerFnName:
+    Type: String
+  ConsumerLogGroup:
+    Type: String
+  QueueName:
+    Type: String
+  DlqName:
+    Type: String
+  LoadBalancerFullName:
+    Type: String
+    Description: app/<name>/<id> (the CloudWatch dimension value of the ALB)
+  ClusterName:
+    Type: String
+  ServiceName:
+    Type: String
+
+Resources:
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: sis3-alarms
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  # symptom 1: the dead-letter queue is not empty = some message could not be processed 5 times
+  DlqDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-dlq-not-empty"
+      AlarmDescription: At least one message is in the dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !Ref DlqName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  # symptom 2: the custom metric published by the consumer (EMF) reports failed orders
+  FailedOrdersAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-orders-failed"
+      AlarmDescription: The consumer reported at least one failed order in a minute
+      Namespace: SIS3/Orders
+      MetricName: OrdersFailed
+      Dimensions: [{Name: Service, Value: consumer}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ErrorsByTypeQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub "${AWS::StackName}/errors-by-type"
+      LogGroupNames: [!Ref ConsumerLogGroup]
+      QueryString: |
+        fields @timestamp, orderId, error
+        | filter result = "FAILED"
+        | stats count() as failures by error
+        | sort failures desc
+
+  SlowestInvocationsQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub "${AWS::StackName}/p95-duration"
+      LogGroupNames: [!Ref ConsumerLogGroup]
+      QueryString: |
+        filter @type = "REPORT"
+        | stats count() as invocations, pct(@duration, 95) as p95_ms, max(@duration) as max_ms by bin(5m)
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${AWS::StackName}-dashboard"
+      DashboardBody: !Sub |
+        {
+          "start": "-PT3H",
+          "widgets": [
+            {"type":"alarm","x":0,"y":0,"width":24,"height":3,
+             "properties":{"title":"Alarms","alarms":["${DlqDepthAlarm.Arn}","${FailedOrdersAlarm.Arn}"]}},
+            {"type":"metric","x":0,"y":3,"width":8,"height":6,
+             "properties":{"title":"Traffic: ALB requests (sum / min)","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":60,
+               "metrics":[["AWS/ApplicationELB","RequestCount","LoadBalancer","${LoadBalancerFullName}"]]}},
+            {"type":"metric","x":8,"y":3,"width":8,"height":6,
+             "properties":{"title":"Traffic: orders processed (custom metric)","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":60,
+               "metrics":[["SIS3/Orders","OrdersSaved","Service","consumer"],[".","OrdersDuplicate",".","."]]}},
+            {"type":"metric","x":16,"y":3,"width":8,"height":6,
+             "properties":{"title":"Errors: failed orders, Lambda errors, ALB 5xx","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":60,
+               "metrics":[["SIS3/Orders","OrdersFailed","Service","consumer"],
+                          ["AWS/Lambda","Errors","FunctionName","${ConsumerFnName}"],
+                          ["AWS/ApplicationELB","HTTPCode_Target_5XX_Count","LoadBalancer","${LoadBalancerFullName}"]]}},
+            {"type":"metric","x":0,"y":9,"width":8,"height":6,
+             "properties":{"title":"Latency: ALB target response time p95 (s)","region":"${AWS::Region}","view":"timeSeries","stat":"p95","period":60,
+               "metrics":[["AWS/ApplicationELB","TargetResponseTime","LoadBalancer","${LoadBalancerFullName}"]]}},
+            {"type":"metric","x":8,"y":9,"width":8,"height":6,
+             "properties":{"title":"Latency: Lambda duration p95 (ms)","region":"${AWS::Region}","view":"timeSeries","stat":"p95","period":60,
+               "metrics":[["AWS/Lambda","Duration","FunctionName","${ConsumerFnName}"]]}},
+            {"type":"metric","x":16,"y":9,"width":8,"height":6,
+             "properties":{"title":"Saturation: queue depth and DLQ depth","region":"${AWS::Region}","view":"timeSeries","stat":"Maximum","period":60,
+               "metrics":[["AWS/SQS","ApproximateNumberOfMessagesVisible","QueueName","${QueueName}"],
+                          [".",".",".","${DlqName}"]]}},
+            {"type":"metric","x":0,"y":15,"width":12,"height":6,
+             "properties":{"title":"Saturation: ECS service CPU (%)","region":"${AWS::Region}","view":"timeSeries","stat":"Average","period":60,
+               "metrics":[["AWS/ECS","CPUUtilization","ClusterName","${ClusterName}","ServiceName","${ServiceName}"]]}},
+            {"type":"log","x":12,"y":15,"width":12,"height":6,
+             "properties":{"title":"Consumer errors by type (Logs Insights)","region":"${AWS::Region}","view":"table",
+               "query":"SOURCE '${ConsumerLogGroup}' | fields @timestamp, orderId, error | filter result = 'FAILED' | sort @timestamp desc | limit 20"}}
+          ]
+        }
+
+Outputs:
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  DashboardName:
+    Value: !Sub "${AWS::StackName}-dashboard"
