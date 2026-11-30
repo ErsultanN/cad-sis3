@@ -52,5 +52,17 @@ class ConsumerTests(unittest.TestCase):
         out = self.handler({"Records": [rec("1", {"orderId": "a"})]}, None)
         self.assertEqual(out, {"batchItemFailures": [{"itemIdentifier": "1"}]})
 
+    def test_emf_metric_line_counts_saved_duplicate_failed(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.handler({"Records": [rec("1", {"orderId": "a"}), rec("2", {"orderId": "a"}),
+                                      rec("3", {"orderId": "b", "poison": True})]}, None)
+        lines = [json.loads(l) for l in buf.getvalue().splitlines()]
+        emf = [l for l in lines if "_aws" in l][0]
+        self.assertEqual((emf["OrdersSaved"], emf["OrdersDuplicate"], emf["OrdersFailed"]), (1, 1, 1))
+        self.assertEqual(emf["_aws"]["CloudWatchMetrics"][0]["Namespace"], "SIS3/Orders")
+        self.assertTrue(all("result" in l for l in lines if "_aws" not in l))
+
 if __name__ == "__main__":
     unittest.main()

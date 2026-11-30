@@ -1,0 +1,212 @@
+{
+    "start": "-PT3H",
+    "widgets": [
+        {
+            "type": "alarm",
+            "x": 0,
+            "y": 0,
+            "width": 24,
+            "height": 3,
+            "properties": {
+                "title": "Alarms",
+                "alarms": [
+                    "arn:aws:cloudwatch:us-east-1:023175885282:alarm:sis3-obs-dlq-not-empty",
+                    "arn:aws:cloudwatch:us-east-1:023175885282:alarm:sis3-obs-orders-failed"
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 3,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Traffic: ALB requests (sum / min)",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "Sum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/ApplicationELB",
+                        "RequestCount",
+                        "LoadBalancer",
+                        "app/sis3-app-Alb-sq9aybC537Wy/3c64f21c96396346"
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 8,
+            "y": 3,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Traffic: orders processed (custom metric)",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "Sum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "SIS3/Orders",
+                        "OrdersSaved",
+                        "Service",
+                        "consumer"
+                    ],
+                    [
+                        ".",
+                        "OrdersDuplicate",
+                        ".",
+                        "."
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 16,
+            "y": 3,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Errors: failed orders, Lambda errors, ALB 5xx",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "Sum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "SIS3/Orders",
+                        "OrdersFailed",
+                        "Service",
+                        "consumer"
+                    ],
+                    [
+                        "AWS/Lambda",
+                        "Errors",
+                        "FunctionName",
+                        "sis3-data-ConsumerFn-XVP2PSCXQBkF"
+                    ],
+                    [
+                        "AWS/ApplicationELB",
+                        "HTTPCode_Target_5XX_Count",
+                        "LoadBalancer",
+                        "app/sis3-app-Alb-sq9aybC537Wy/3c64f21c96396346"
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 9,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Latency: ALB target response time p95 (s)",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "p95",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/ApplicationELB",
+                        "TargetResponseTime",
+                        "LoadBalancer",
+                        "app/sis3-app-Alb-sq9aybC537Wy/3c64f21c96396346"
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 8,
+            "y": 9,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Latency: Lambda duration p95 (ms)",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "p95",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/Lambda",
+                        "Duration",
+                        "FunctionName",
+                        "sis3-data-ConsumerFn-XVP2PSCXQBkF"
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 16,
+            "y": 9,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Saturation: queue depth and DLQ depth",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "Maximum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/SQS",
+                        "ApproximateNumberOfMessagesVisible",
+                        "QueueName",
+                        "sis3-data-OrderQueue-kVkVaKUsrV9v"
+                    ],
+                    [
+                        ".",
+                        ".",
+                        ".",
+                        "sis3-data-OrderDlq-C0gyRRJ6uN78"
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 15,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Saturation: ECS service CPU (%)",
+                "region": "us-east-1",
+                "view": "timeSeries",
+                "stat": "Average",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/ECS",
+                        "CPUUtilization",
+                        "ClusterName",
+                        "sis3-app-Cluster-BDBKKJTFqIHl",
+                        "ServiceName",
+                        "sis3-app-Service-d0Ez6LTp3Y78"
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "log",
+            "x": 12,
+            "y": 15,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Consumer errors by type (Logs Insights)",
+                "region": "us-east-1",
+                "view": "table",
+                "query": "SOURCE '/aws/lambda/sis3-data-consumer' | fields @timestamp, orderId, error | filter result = 'FAILED' | sort @timestamp desc | limit 20"
+            }
+        }
+    ]
+}
