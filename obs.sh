@@ -17,7 +17,7 @@ ALB=$(res $A Alb); LBF=${ALB#*loadbalancer/}
 echo "function=$FN queue=$QN dlq=$DN alb=$LBF"
 echo "== observability stack $O"
 aws cloudformation deploy --region $REGION --stack-name $O --template-file templates/obs.yaml --no-fail-on-empty-changeset \
-  --parameter-overrides AlarmEmail="$EMAIL" ConsumerFnName="$FN" ConsumerLogGroup="/aws/lambda/$D-consumer" \
+  --tags Project=$P Environment=lab Owner=yersultan --parameter-overrides AlarmEmail="$EMAIL" ConsumerFnName="$FN" ConsumerLogGroup="/aws/lambda/$D-consumer" \
   QueueName="$QN" DlqName="$DN" LoadBalancerFullName="$LBF" ClusterName=$(out $A ClusterName) ServiceName=$(out $A ServiceName)
 mkdir -p dashboards
 aws cloudwatch get-dashboard --region $REGION --dashboard-name "$O-dashboard" --query DashboardBody --output text | python3 -m json.tool > dashboards/$O-dashboard.json

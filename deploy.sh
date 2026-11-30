@@ -5,6 +5,7 @@ set -euo pipefail
 export AWS_PAGER=""
 P="${1:-sis3}"; REGION="${AWS_REGION:-us-east-1}"; TAG="${IMAGE_TAG:-v1}"
 D="$P-data"; A="$P-app"; cd "$(dirname "$0")"
+TAGS="Project=$P Environment=lab Owner=yersultan"   # cost allocation tags (SIS 4): propagate to the resources
 LOG="$P-deploy-log.txt"; exec > >(tee -a "$LOG") 2>&1
 echo "== $(date -u +%FT%TZ) deploy prefix=$P region=$REGION"
 
@@ -17,12 +18,12 @@ echo "vpc=$VPC subnets=$SUBS"
 
 echo "== 1/4 data stack"
 aws cloudformation deploy --region $REGION --stack-name $D --template-file templates/data.yaml \
-  --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset
+  --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --tags $TAGS
 
 echo "== 2/4 app stack (DesiredCount=0, image not pushed yet)"
 aws cloudformation deploy --region $REGION --stack-name $A --template-file templates/app.yaml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
-  --parameter-overrides DataStackName=$D VpcId=$VPC SubnetIds=$SUBS ImageTag=$TAG DesiredCount=0
+  --tags $TAGS --parameter-overrides DataStackName=$D VpcId=$VPC SubnetIds=$SUBS ImageTag=$TAG DesiredCount=0
 
 REPO=$(aws cloudformation describe-stacks --region $REGION --stack-name $A --query "Stacks[0].Outputs[?OutputKey=='RepoUri'].OutputValue" --output text)
 echo "== 3/4 build and push $REPO:$TAG"
@@ -36,7 +37,7 @@ fi
 echo "== 4/4 app stack (DesiredCount=2)"
 aws cloudformation deploy --region $REGION --stack-name $A --template-file templates/app.yaml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
-  --parameter-overrides DataStackName=$D VpcId=$VPC SubnetIds=$SUBS ImageTag=$TAG DesiredCount=2
+  --tags $TAGS --parameter-overrides DataStackName=$D VpcId=$VPC SubnetIds=$SUBS ImageTag=$TAG DesiredCount=2
 
 out(){ aws cloudformation describe-stacks --region $REGION --stack-name $1 --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text; }
 CL=$(out $A ClusterName); SV=$(out $A ServiceName); URL=$(out $A AlbUrl)
